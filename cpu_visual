@@ -1,0 +1,234 @@
+import time
+import random
+import matplotlib.pyplot as plt
+from typing import List, Callable
+import numpy as np
+
+def process_sorted_data(data: List[int], now: int) -> int:
+    count = 0
+    n = len(data)
+    data_local = data
+    for i in range(n):
+        if data_local[i] < now:
+            count += 1
+    return count
+
+def process_random_data(data: List[int], now: int) -> int:
+    count = 0
+    n = len(data)
+    data_local = data
+    for i in range(n):
+        if data_local[i] < now:
+            count += 1
+    return count
+
+def process_no_branch(data: List[int], now: int) -> int:
+    count = 0
+    n = len(data)
+    data_local = data
+    for i in range(n):
+        count += (data_local[i] < now)
+    return count
+
+def benchmark(func: Callable, data: List[int], now: int, 
+              iterations: int = 100, warmup: int = 10) -> float:
+    for i in range(warmup):
+        result = func(data, now)
+
+    start_time = time.perf_counter_ns()
+    for i in range(iterations):
+        result = func(data, now)
+    end_time = time.perf_counter_ns()
+    return (end_time - start_time) / (iterations * 1_000_000) 
+
+def create_data_sets(size: int = 100000) -> tuple:
+    now = size // 2
+    # 1. Полностью отсортированные данные (идеально для предсказателя)
+    sorted_data = list(range(size))
+    
+    # 2. Случайные данные (худший случай для предсказателя)
+    random_data = [random.randint(0, size-1) for _ in range(size)]
+    
+    # 3. Частично отсортированные данные
+    partially_sorted = []
+    chunk_size = 100
+    for i in range(0, size, chunk_size):
+        chunk = list(range(i, min(i + chunk_size, size)))
+        random.shuffle(chunk)
+        partially_sorted.extend(chunk)
+    
+    # 4. Данные с паттерном (TTTTFFFF)
+    patterned_data = []
+    pattern_length = 8
+    for i in range(0, size, pattern_length):
+        patterned_data.extend([1] * (pattern_length // 2) + 
+                            [size-1] * (pattern_length // 2))
+    patterned_data = patterned_data[:size]
+    
+    # 5. Обратно отсортированные (сначала все False, потом все True)
+    reverse_sorted = list(range(size-1, -1, -1))
+    
+    return (sorted_data, random_data, partially_sorted, 
+            patterned_data, reverse_sorted, now)
+
+def run_experiment(data_size: int = 100000):
+    print("=" * 70)
+    print("ДЕМОНСТРАЦИЯ РАБОТЫ BRANCH PREDICTOR")
+    print(f"Размер данных: {data_size:,} элементов")
+    print("=" * 70)
+
+    datasets = create_data_sets(data_size)
+    names = ['Отсортированные', 'Случайные', 'Частично отсорт.', 
+             'С паттерном', 'Обратно отсорт.']
+    
+    results_branch = {}
+    results_no_branch = {}
+    
+    print("\n1. Сравнение производительности:")
+    print("-" * 60)
+    print(f"{'Тип данных':<20} {'С ветвлениями (мс)':<20} {'Без ветвлений (мс)':<20} {'Отношение'}")
+    print("-" * 60)
+    
+    for i, (data, name) in enumerate(zip(datasets[:5], names)):
+        now = datasets[5]
+
+        time_branch = benchmark(process_sorted_data, data, now, 
+                               iterations=200, warmup=20)
+        results_branch[name] = time_branch
+
+        time_no_branch = benchmark(process_no_branch, data, now,
+                                  iterations=200, warmup=20)
+        results_no_branch[name] = time_no_branch
+        
+        ratio = time_branch / time_no_branch if time_no_branch > 0 else 0
+        
+        print(f"{name:<20} {time_branch:<20.4f} {time_no_branch:<20.4f} {ratio:>8.2f}x")
+
+    visualize_comparison(results_branch, results_no_branch, data_size)
+
+    print("\n2. Анализ паттернов ветвлений:")
+    print("-" * 60)
+    
+    for i, (data, name) in enumerate(zip(datasets[:5], names)):
+        if i >= 3:
+            continue
+            
+        now = datasets[5]
+        predictions = []
+        actual = []
+        
+        for value in data[:100]:
+            actual.append(value < now)
+            predictions.append(True)
+        
+        # Рассчитываем точность предсказания
+        correct = sum(1 for a, p in zip(actual, predictions) if a == p)
+        accuracy = correct / len(actual) * 100
+        
+        print(f"{name:<20} Точность наивного предсказателя: {accuracy:5.1f}%")
+
+def visualize_comparison(results_branch: dict, results_no_branch: dict, data_size: int):
+    plt.figure(figsize=(14, 6))
+
+    plt.subplot(1, 2, 1)
+    x = np.arange(len(results_branch))
+    width = 0.35
+    
+    plt.bar(x - width/2, results_branch.values(), width, 
+            label='С ветвлениями', color='red', alpha=0.7)
+    plt.bar(x + width/2, results_no_branch.values(), width, 
+            label='Без ветвлений', color='green', alpha=0.7)
+    
+    plt.xlabel('Тип данных')
+    plt.ylabel('Время (мс)')
+    plt.title(f'Сравнение производительности (n={data_size:,})')
+    plt.xticks(x, results_branch.keys(), rotation=15)
+    plt.legend()
+    plt.grid(axis='y', alpha=0.3)
+    plt.subplot(1, 2, 2)
+    ratios = [b/nb for b, nb in zip(results_branch.values(), results_no_branch.values())]
+    
+    colors = ['green' if r < 1.2 else 'orange' if r < 1.5 else 'red' 
+              for r in ratios]
+    
+    bars = plt.bar(results_branch.keys(), ratios, color=colors)
+    plt.xlabel('Тип данных')
+    plt.ylabel('Отношение (ветвления / без ветвлений)')
+    plt.title('Эффективность устранения ветвлений')
+    plt.xticks(rotation=15)
+    plt.grid(axis='y', alpha=0.3)
+    plt.axhline(y=1.0, color='blue', linestyle='--', alpha=0.5)
+    plt.text(len(ratios)-0.5, 1.02, 'Нет преимущества', color='blue', alpha=0.7)
+
+    for bar, ratio in zip(bars, ratios):
+        height = bar.get_height()
+        plt.text(bar.get_x() + bar.get_width()/2., height + 0.02,
+                f'{ratio:.2f}x', ha='center', va='bottom', fontsize=9)
+    
+    plt.tight_layout()
+    plt.show()
+    
+    print("\n" + "=" * 70)
+    print("СИМВОЛЬНАЯ ВИЗУАЛИЗАЦИЯ ПРЕИМУЩЕСТВА:")
+    print("=" * 70)
+    
+    max_branch = max(results_branch.values())
+    for name in results_branch.keys():
+        branch_time = results_branch[name]
+        no_branch_time = results_no_branch[name]
+        
+        bar_length = 50
+        branch_bar = int(bar_length * branch_time / max_branch)
+        no_branch_bar = int(bar_length * no_branch_time / max_branch)
+        
+        print(f"\n{name}:")
+        print(f"  Ветвления:   {'█' * branch_bar:<{bar_length}} {branch_time:.3f} мс")
+        print(f"  Без ветвлений:{'█' * no_branch_bar:<{bar_length}} {no_branch_time:.3f} мс")
+        
+        if no_branch_time < branch_time:
+            improvement = (branch_time - no_branch_time) / branch_time * 100
+            print(f"  Улучшение:    +{improvement:.1f}%")
+
+def demonstrate_numpy_vectorization():
+    print("\n" + "=" * 70)
+    print("ДЕМОНСТРАЦИЯ ВЕКТОРИЗАЦИИ (NumPy)")
+    print("=" * 70)
+    
+    size = 1000000
+    now = size // 2
+
+    random_data_np = np.random.randint(0, size, size)
+    sorted_data_np = np.arange(size)
+    
+    print(f"\nРазмер данных: {size:,} элементов")
+
+    start = time.perf_counter()
+    count_np_random = np.sum(random_data_np < now)
+    np_time_random = (time.perf_counter() - start) * 1000
+    
+    start = time.perf_counter()
+    count_np_sorted = np.sum(sorted_data_np < now)
+    np_time_sorted = (time.perf_counter() - start) * 1000
+
+    random_data_list = random_data_np.tolist()
+    sorted_data_list = sorted_data_np.tolist()
+    
+    start = time.perf_counter()
+    count_py_random = sum(1 for x in random_data_list if x < now)
+    py_time_random = (time.perf_counter() - start) * 1000
+    
+    start = time.perf_counter()
+    count_py_sorted = sum(1 for x in sorted_data_list if x < now)
+    py_time_sorted = (time.perf_counter() - start) * 1000
+    
+    print("\nСравнение производительности:")
+    print("-" * 50)
+    print(f"{'Тип':<15} {'NumPy (мс)':<12} {'Python (мс)':<12} {'Ускорение'}")
+    print("-" * 50)
+    print(f"{'Случайные':<15} {np_time_random:<12.2f} {py_time_random:<12.2f} {py_time_random/np_time_random:>8.1f}x")
+    print(f"{'Отсортированные':<15} {np_time_sorted:<12.2f} {py_time_sorted:<12.2f} {py_time_sorted/np_time_sorted:>8.1f}x")
+
+if __name__ == "__main__":
+    run_experiment(data_size=50000)
+
+    demonstrate_numpy_vectorization()
